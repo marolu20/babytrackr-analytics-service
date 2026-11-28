@@ -5,9 +5,9 @@ spring:
     name: babytrackr-analytics-service
   datasource:
     driver-class-name: org.postgresql.Driver
-    url: ${DB_URL}
-    username: ${DB_MAIN_USERNAME}
-    password: ${DB_MAIN_PASSWORD}
+    url: ${ANALYTICS_DB_URL}
+    username: ${DB_ANALYTICS_USERNAME}
+    password: ${DB_ANALYTICS_PASSWORD}
   jpa:
     show-sql: true
     hibernate:
