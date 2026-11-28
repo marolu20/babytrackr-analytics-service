@@ -15,10 +15,22 @@ class GlobalExceptionHandler {
     fun handleUnsupportedParamsException(
         ex: UnsupportedReportParametersException,
     ): ResponseEntity<ApiError> {
-        println("GLOBAL EXCEPTION HANDLER WAS CALLED")
         val response = buildError(
             code = ErrorCode.UNSUPPORTED_REPORT_PARAMS,
             message = ex.message ?: "Unsupported report parameters",
+        )
+        return ResponseEntity
+            .status(HttpStatus.BAD_REQUEST)
+            .body(response)
+    }
+
+    @ExceptionHandler(IllegalArgumentException::class)
+    fun handleIllegalArgumentException(
+        ex: IllegalArgumentException,
+    ): ResponseEntity<ApiError> {
+        val response = buildError(
+            code = ErrorCode.INVALID_REPORT_PARAMS,
+            message = ex.message ?: "Invalid report parameters",
         )
         return ResponseEntity
             .status(HttpStatus.BAD_REQUEST)

@@ -45,7 +45,6 @@ import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import java.time.DayOfWeek
 import java.time.LocalDate
-import java.time.ZoneId
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
@@ -646,11 +645,6 @@ class ReportingService(
         // given a period calculates the date range
         val currentDate = LocalDate.now(ZoneOffset.UTC)
 
-        println("Default timezone: ${ZoneId.systemDefault()}")
-        println("Local date: ${LocalDate.now()}")
-        println("UTC date: ${LocalDate.now(ZoneOffset.UTC)}")
-
-
         val startDate = when (period) {
             Period.DAY -> currentDate
             Period.WEEK -> currentDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
@@ -868,14 +862,12 @@ class ReportingService(
         }
 
         val dateRange = calculateReportDateRange(period)
-        println("Data Range: $dateRange")
 
         val summaryResults = dailyDiaperSummaryRepository.findByBabyIdAndDateBetween(
             babyId,
             dateRange.startDate,
             dateRange.endDate
         )
-        println("Summary: $summaryResults")
 
         val results = aggregateDiaperReport(summaryResults, granularity, dateRange.startDate, dateRange.endDate)
 
