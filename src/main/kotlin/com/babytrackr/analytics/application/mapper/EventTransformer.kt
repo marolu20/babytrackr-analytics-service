@@ -34,7 +34,7 @@ class EventTransformer(
             eventId = message.eventId,
             babyId = message.babyId,
             feedingAmountOz = payload.feedingAmount,
-            createdOn = message.createdAt
+            createdOn = message.eventTime
         )
     }
 
@@ -57,7 +57,7 @@ class EventTransformer(
             eventId = message.eventId,
             babyId = message.babyId,
             sleepDurationMinutes = payload.sleepDurationMin,
-            createdOn = message.createdAt
+            createdOn = message.eventTime
         )
     }
 
@@ -80,7 +80,7 @@ class EventTransformer(
             eventId = message.eventId,
             babyId = message.babyId,
             diaperType = payload.diaperType,
-            createdOn = message.createdAt
+            createdOn = message.eventTime
         )
     }
 
