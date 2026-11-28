@@ -40,7 +40,6 @@ import com.babytrackr.analytics.infrastructure.repositories.DailySleepSummaryRep
 import com.babytrackr.analytics.infrastructure.repositories.DiaperEventRepository
 import com.babytrackr.analytics.infrastructure.repositories.FeedEventRepository
 import com.babytrackr.analytics.infrastructure.repositories.SleepEventRepository
-import jakarta.persistence.EntityNotFoundException
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
@@ -97,6 +96,10 @@ class ReportingService(
                 }
                 require(endDate != null) {
                     "endDate must not be null for CUSTOM reports"
+                }
+
+                require(startDate <= endDate) {
+                    "startDate must be before endDate"
                 }
             }
         }
@@ -309,6 +312,31 @@ class ReportingService(
         }
     }
 
+    private fun generateBucketDates(
+        startDate: LocalDate,
+        endDate: LocalDate,
+        granularity: Granularity
+    ): List<LocalDate> {
+        val bucketDates: MutableList<LocalDate> = mutableListOf()
+        var currentDate = when (granularity) {
+            Granularity.DAY -> startDate
+            Granularity.WEEK -> startDate.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+            Granularity.MONTH -> startDate.withDayOfMonth(1)
+            Granularity.YEAR -> startDate.withDayOfYear(1)
+        }
+        while (currentDate <= endDate) {
+            bucketDates.add(currentDate)
+
+            currentDate = when (granularity) {
+                Granularity.DAY -> currentDate.plusDays(1)
+                Granularity.WEEK -> currentDate.plusWeeks(1)
+                Granularity.MONTH -> currentDate.plusMonths(1)
+                Granularity.YEAR -> currentDate.plusYears(1)
+            }
+        }
+
+        return bucketDates
+    }
 
     fun getFeedSummaryDetailReport(
         babyId: Long,
@@ -327,14 +355,17 @@ class ReportingService(
             val (start, end) = calculateDateRange(period, safeDate, null, null)
 
             val summary = dailyFeedSummaryRepository.findByBabyIdAndDate(babyId, safeDate)
-                ?: throw EntityNotFoundException("Feed summary not found")
 
-            val feedTotals = FeedTotals(
-                totalFeedings = summary.totalFeedings,
-                totalOunces = summary.totalOunces
+            val feedTotals = summary?.let {
+                FeedTotals(
+                    totalFeedings = it.totalFeedings,
+                    totalOunces = it.totalOunces
+            )} ?: FeedTotals(
+                totalFeedings = 0,
+                totalOunces = 0.0
             )
 
-            val events = feedEventRepository.findByBabyIdAndCreatedOnBetween(babyId, start, end)
+            val events = feedEventRepository.findByBabyIdAndAndCreatedOnGreaterThanEqualAndCreatedOnLessThan(babyId, start, end)
 
             val breakdown = events.map {
                 FeedBreakdown(
@@ -388,14 +419,18 @@ class ReportingService(
             val (start, end) = calculateDateRange(period, safeDate, startDate, endDate)
 
             val summary = dailySleepSummaryRepository.findByBabyIdAndDate(babyId, safeDate)
-                ?: throw EntityNotFoundException("Sleep summary not found")
 
-            val sleepTotals = SleepTotals(
-                totalSleepSessions = summary.totalSleepSessions,
-                totalSleepMinutes = summary.totalSleepMinutes
+            val sleepTotals = summary?.let {
+                SleepTotals(
+                    totalSleepSessions = it.totalSleepSessions,
+                    totalSleepMinutes = it.totalSleepMinutes
+                )} ?:
+            SleepTotals(
+                totalSleepSessions = 0,
+                totalSleepMinutes = 0
             )
 
-            val events = sleepEventRepository.findByBabyIdAndCreatedOnBetween(babyId, start, end)
+            val events = sleepEventRepository.findByBabyIdAndCreatedOnGreaterThanEqualAndCreatedOnLessThan(babyId, start, end)
 
             val breakdown = events.map {
                 SleepBreakdown(
@@ -451,16 +486,21 @@ class ReportingService(
             val (start, end) = calculateDateRange(period, safeDate, startDate, endDate)
 
             val summary = dailyDiaperSummaryRepository.findByBabyIdAndDate(babyId, safeDate)
-                ?: throw EntityNotFoundException("Diaper summary not found")
 
-            val diaperTotals = DiaperTotals(
-                totalDiaperChanges = summary.totalDiaperChanges,
-                totalWetDiapers = summary.totalWetDiapers,
-                totalSolidDiapers = summary.totalSolidDiapers,
-                totalMixedDiapers = summary.totalMixedDiapers
-            )
+            val diaperTotals = summary?.let {
+                DiaperTotals(
+                    totalDiaperChanges = summary.totalDiaperChanges,
+                    totalWetDiapers = summary.totalWetDiapers,
+                    totalSolidDiapers = summary.totalSolidDiapers,
+                    totalMixedDiapers = summary.totalMixedDiapers
+                )} ?: DiaperTotals(
+                    totalDiaperChanges = 0,
+                    totalWetDiapers = 0,
+                    totalSolidDiapers = 0,
+                    totalMixedDiapers = 0
+                )
 
-            val events = diaperEventRepository.findByBabyIdAndCreatedOnBetween(babyId, start, end)
+            val events = diaperEventRepository.findByBabyIdAndCreatedOnGreaterThanEqualAndCreatedOnLessThan(babyId, start, end)
 
             val breakdown = events.map {
                 DailyDiaperBreakdown(
@@ -539,7 +579,7 @@ class ReportingService(
 
     fun getDashboard(babyId: Long): DashboardReportResponse {
 
-        val today = LocalDate.now()
+        val today = LocalDate.now(ZoneOffset.UTC)
 
         val feedSummary = dailyFeedSummaryRepository.findByBabyIdAndDate(babyId,today)
         val sleepSummary = dailySleepSummaryRepository.findByBabyIdAndDate(babyId, today)
@@ -628,12 +668,14 @@ class ReportingService(
 
     private fun aggregateFeedingReport(
         summary: List<DailyFeedSummary>,
-        granularity: Granularity
+        granularity: Granularity,
+        startDate: LocalDate,
+        endDate: LocalDate,
     ): AggregatedReport<FeedingReportSummary, FeedingReportBucket> {
 
         val groupedSummary = summary.groupBy { item ->
             val date = item.date
-             when (granularity) {
+            when (granularity) {
                 Granularity.DAY -> date
                 Granularity.WEEK -> date.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
                 Granularity.MONTH -> date.withDayOfMonth(1)
@@ -646,13 +688,20 @@ class ReportingService(
             totalFeedings = summary.sumOf { it.totalFeedings }
         )
 
-        val reportBuckets = groupedSummary.map { entry ->
-            FeedingReportBucket(
-                date = entry.key,
-                totalOunces = entry.value.sumOf { it.totalOunces },
-                totalFeedings = entry.value.sumOf { it.totalFeedings },
-            )
-        }.sortedBy { it.date }
+        val bucketDates = generateBucketDates(
+            startDate = startDate,
+            endDate = endDate,
+            granularity = granularity,
+        )
+
+        val reportBuckets = bucketDates.map { date ->
+            val summaries = groupedSummary[date]
+        FeedingReportBucket(
+            date = date,
+            totalOunces = summaries?.sumOf { it.totalOunces } ?: 0.0,
+            totalFeedings = summaries?.sumOf { it.totalFeedings } ?: 0,
+        )
+    }
 
         return AggregatedReport(
             overall = overallSummary,
@@ -662,7 +711,9 @@ class ReportingService(
 
     private fun aggregateSleepingReport(
         summary: List<DailySleepSummary>,
-        granularity: Granularity
+        granularity: Granularity,
+        startDate: LocalDate,
+        endDate: LocalDate,
     ): AggregatedReport<SleepingReportSummary, SleepingReportBucket> {
 
         val groupedSummary = summary.groupBy { item ->
@@ -680,13 +731,20 @@ class ReportingService(
             totalSleepSessions = summary.sumOf { it.totalSleepSessions }
         )
 
-        val reportBuckets = groupedSummary.map { entry ->
+        val bucketDates = generateBucketDates(
+            startDate = startDate,
+            endDate = endDate,
+            granularity = granularity,
+        )
+
+        val reportBuckets = bucketDates.map { date ->
+            val summaries = groupedSummary[date]
             SleepingReportBucket(
-                date = entry.key,
-                totalSleepMinutes = entry.value.sumOf { it.totalSleepMinutes },
-                totalSleepSessions = entry.value.sumOf { it.totalSleepSessions },
+                date = date,
+                totalSleepMinutes = summaries?.sumOf { it.totalSleepMinutes } ?: 0,
+                totalSleepSessions = summaries?.sumOf { it.totalSleepSessions } ?: 0,
             )
-        }.sortedBy { it.date }
+        }
 
         return AggregatedReport(
             overall = overallSummary,
@@ -696,7 +754,9 @@ class ReportingService(
 
     private fun aggregateDiaperReport(
         summary: List<DailyDiaperSummary>,
-        granularity: Granularity
+        granularity: Granularity,
+        startDate: LocalDate,
+        endDate: LocalDate,
     ): AggregatedReport<DiaperReportSummary, DiaperReportBucket> {
 
         val groupedSummary = summary.groupBy { item ->
@@ -716,15 +776,22 @@ class ReportingService(
             totalDiaperChanges = summary.sumOf { it.totalDiaperChanges }
         )
 
-        val reportBuckets = groupedSummary.map { entry ->
+        val bucketDates = generateBucketDates(
+            startDate = startDate,
+            endDate = endDate,
+            granularity = granularity,
+        )
+
+        val reportBuckets = bucketDates.map { date ->
+            val summaries = groupedSummary[date]
             DiaperReportBucket(
-                date = entry.key,
-                totalWetDiapers = entry.value.sumOf { it.totalWetDiapers },
-                totalSolidDiapers = entry.value.sumOf { it.totalSolidDiapers },
-                totalMixedDiapers = entry.value.sumOf { it.totalMixedDiapers },
-                totalDiaperChanges = entry.value.sumOf { it.totalDiaperChanges },
+                date = date,
+                totalWetDiapers = summaries?.sumOf { it.totalWetDiapers } ?: 0,
+                totalSolidDiapers = summaries?.sumOf { it.totalSolidDiapers } ?: 0,
+                totalMixedDiapers = summaries?.sumOf { it.totalMixedDiapers } ?: 0,
+                totalDiaperChanges = summaries?.sumOf { it.totalDiaperChanges } ?: 0,
             )
-        }.sortedBy { it.date }
+        }
 
         return AggregatedReport(
             overall = overallSummary,
@@ -741,24 +808,20 @@ class ReportingService(
         // validate the api params
         val supported = validateReportParams(period, granularity)
 
-        val response = if (supported) {
-
-            val dateRange = calculateReportDateRange(period)
-            println("Data Range HERE: $dateRange")
-
-            val summaryResults = dailyFeedSummaryRepository.findByBabyIdAndDateBetween(
-                babyId,
-                dateRange.startDate,
-                dateRange.endDate
-            )
-            println("Summary HERE: $summaryResults")
-            summaryResults
-        }
-        else {
+        if (!supported) {
             throw UnsupportedReportParametersException("Period $period and Granularity $granularity parameters are not supported")
         }
 
-        val results = aggregateFeedingReport(response, granularity)
+        val dateRange = calculateReportDateRange(period)
+
+        val summaryResults = dailyFeedSummaryRepository.findByBabyIdAndDateBetween(
+            babyId,
+            dateRange.startDate,
+            dateRange.endDate
+        )
+
+
+        val results = aggregateFeedingReport(summaryResults, granularity, dateRange.startDate, dateRange.endDate)
 
         return results
     }
@@ -773,24 +836,19 @@ class ReportingService(
         // validate the api params
         val supported = validateReportParams(period, granularity)
 
-        val response = if (supported) {
-
-            val dateRange = calculateReportDateRange(period)
-            println("Data Range: $dateRange")
-
-            val summaryResults = dailySleepSummaryRepository.findByBabyIdAndDateBetween(
-                babyId,
-                dateRange.startDate,
-                dateRange.endDate
-            )
-            println("Summary: $summaryResults")
-            summaryResults
-        }
-        else {
+        if (!supported) {
             throw UnsupportedReportParametersException("Period $period and Granularity $granularity parameters are not supported")
         }
 
-        val results = aggregateSleepingReport(response, granularity)
+        val dateRange = calculateReportDateRange(period)
+
+        val summaryResults = dailySleepSummaryRepository.findByBabyIdAndDateBetween(
+            babyId,
+            dateRange.startDate,
+            dateRange.endDate
+        )
+
+        val results = aggregateSleepingReport(summaryResults, granularity, dateRange.startDate, dateRange.endDate)
 
         return results
     }
@@ -804,24 +862,22 @@ class ReportingService(
         // validate the api params
         val supported = validateReportParams(period, granularity)
 
-        val response = if (supported) {
-
-            val dateRange = calculateReportDateRange(period)
-            println("Data Range: $dateRange")
-
-            val summaryResults = dailyDiaperSummaryRepository.findByBabyIdAndDateBetween(
-                babyId,
-                dateRange.startDate,
-                dateRange.endDate
-            )
-            println("Summary: $summaryResults")
-            summaryResults
-        }
-        else {
+        if (!supported) {
             throw UnsupportedReportParametersException("Period $period and Granularity $granularity parameters are not supported")
+
         }
 
-        val results = aggregateDiaperReport(response, granularity)
+        val dateRange = calculateReportDateRange(period)
+        println("Data Range: $dateRange")
+
+        val summaryResults = dailyDiaperSummaryRepository.findByBabyIdAndDateBetween(
+            babyId,
+            dateRange.startDate,
+            dateRange.endDate
+        )
+        println("Summary: $summaryResults")
+
+        val results = aggregateDiaperReport(summaryResults, granularity, dateRange.startDate, dateRange.endDate)
 
         return results
     }
