@@ -23,7 +23,7 @@ open class KafkaConsumerConfig(
         val configProps: MutableMap<String, Any> = HashMap()
 
         configProps[ConsumerConfig.BOOTSTRAP_SERVERS_CONFIG] = kafkaProperties.bootstrapServers
-        configProps[ConsumerConfig.GROUP_ID_CONFIG] = "baby-event-consumer"
+        configProps[ConsumerConfig.GROUP_ID_CONFIG] = "babytrackr-analytics"
         configProps[ConsumerConfig.AUTO_OFFSET_RESET_CONFIG] = "earliest"
 
         configProps[ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG] = ErrorHandlingDeserializer::class.java

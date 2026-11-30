@@ -11,5 +11,6 @@ data class EventMessage(
     val eventType: EventType,
     val operationType: OperationType,
     val payload: String,
+    val eventTime: Instant,
     val createdAt: Instant
 )

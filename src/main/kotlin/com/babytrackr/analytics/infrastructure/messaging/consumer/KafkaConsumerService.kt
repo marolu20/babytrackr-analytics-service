@@ -23,6 +23,7 @@ class KafkaConsumerService(
             analyticsConsumerService.processEvent(message)
         } catch (e: Exception) {
             logger.error("Error consuming message ${e.message}")
+            analyticsConsumerService.processEvent(message)
         }
     }
 }

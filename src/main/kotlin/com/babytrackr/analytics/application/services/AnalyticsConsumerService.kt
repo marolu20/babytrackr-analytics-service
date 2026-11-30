@@ -24,7 +24,7 @@ import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Service
 import java.time.LocalDate
-import java.time.ZoneId
+import java.time.ZoneOffset
 
 @Service
 class AnalyticsConsumerService(
@@ -96,8 +96,8 @@ class AnalyticsConsumerService(
     private fun getEventContext(message: EventMessage): EventContext {
         return EventContext(
             babyId = message.babyId,
-            date = message.createdAt
-                .atZone(ZoneId.of("UTC"))
+            date = message.eventTime
+                .atZone(ZoneOffset.UTC)
                 .toLocalDate()
         )
     }
@@ -120,12 +120,13 @@ class AnalyticsConsumerService(
     @Transactional
     fun processFeedEvent(message: EventMessage) {
         val (babyId, date) = getEventContext(message)
-        val summary = getFeedSummary(babyId, date)
+
 
         when (message.operationType) {
            OperationType.CREATE -> {
-
                val feedEvent = eventTransformer.toFeedEvent(message)
+
+               val summary = getFeedSummary(babyId, date)
 
                feedEventRepository.save(feedEvent)
 
@@ -140,22 +141,56 @@ class AnalyticsConsumerService(
            OperationType.UPDATE -> {
 
                val payload = eventTransformer.toFeedPayload(message)
-
-               val newFeedingAmount = payload.feedingAmount
-
                val existingEvent = getFeedEventOrThrow(message)
 
+               // Determine the original and corrected feeding amounts
                val previousFeedingAmount = existingEvent.feedingAmountOz
+               val newFeedingAmount = payload.feedingAmount
 
                val delta = (newFeedingAmount - previousFeedingAmount)
 
+               // Determine the original and corrected dates
+               val oldDate = existingEvent.createdOn
+                   .atZone(ZoneOffset.UTC)
+                   .toLocalDate()
+
+               val newDate = message.eventTime
+                   .atZone(ZoneOffset.UTC)
+                   .toLocalDate()
+
+               if (oldDate == newDate) {
+                   // Same day: only adjust the feeding amount
+                   val dailySummary = dailyFeedSummaryRepository
+                       .findByBabyIdAndDate(babyId, oldDate)
+                       ?: error("Missing feed summary for $babyId and $oldDate")
+
+                   dailySummary.totalOunces += delta
+
+                   dailyFeedSummaryRepository.save(dailySummary)
+               } else {
+                   // Different day: remove the original summary
+
+                   val oldSummary = dailyFeedSummaryRepository
+                       .findByBabyIdAndDate(babyId, oldDate)
+                       ?: error("Missing feeding summary for $babyId and $oldDate")
+
+                   oldSummary.totalFeedings--
+                   oldSummary.totalOunces -= previousFeedingAmount
+
+                   dailyFeedSummaryRepository.save(oldSummary)
+
+                   // Add to the corrected date's summary
+                   val newSummary = getFeedSummary(babyId, newDate)
+                   newSummary.totalFeedings++
+                   newSummary.totalOunces += newFeedingAmount
+
+                   dailyFeedSummaryRepository.save(newSummary)
+               }
+
                existingEvent.feedingAmountOz = newFeedingAmount
+               existingEvent.createdOn = message.eventTime
 
                feedEventRepository.save(existingEvent)
-
-               summary.totalOunces += delta
-
-               dailyFeedSummaryRepository.save(summary)
 
                logSummaryUpdate(EventType.FEED, babyId)
            }
@@ -163,10 +198,20 @@ class AnalyticsConsumerService(
            OperationType.DELETE -> {
                val existingEvent = getFeedEventOrThrow(message)
 
-               summary.totalFeedings--
-               summary.totalOunces -= existingEvent.feedingAmountOz
+               val eventDate = existingEvent.createdOn
+                   .atZone(ZoneOffset.UTC)
+                   .toLocalDate()
 
-               dailyFeedSummaryRepository.save(summary)
+               // Retrieve the summary for that date
+               val dailySummary = dailyFeedSummaryRepository
+                   .findByBabyIdAndDate(babyId, eventDate)
+               ?: error("Missing feeding summary for $babyId and $eventDate")
+
+               // Remove the feeding from the summary
+               dailySummary.totalFeedings--
+               dailySummary.totalOunces -= existingEvent.feedingAmountOz
+
+               dailyFeedSummaryRepository.save(dailySummary)
 
                logDeleteMessage(EventType.FEED, message)
 
@@ -177,27 +222,43 @@ class AnalyticsConsumerService(
         }
     }
 
+    private fun incrementDiaperType(
+        summary: DailyDiaperSummary,
+        diaperType: DiaperType
+    ) {
+        when (diaperType) {
+            DiaperType.WET -> summary.totalWetDiapers++
+            DiaperType.SOLID -> summary.totalSolidDiapers++
+            DiaperType.MIXED -> summary.totalMixedDiapers++
+        }
+    }
+
+    private fun decrementDiaperType(
+        summary: DailyDiaperSummary,
+        diaperType: DiaperType
+    ) {
+        when (diaperType) {
+            DiaperType.WET -> summary.totalWetDiapers--
+            DiaperType.SOLID -> summary.totalSolidDiapers--
+            DiaperType.MIXED -> summary.totalMixedDiapers--
+        }
+    }
+
     @Transactional
     fun processDiaperEvent(message: EventMessage) {
 
         val (babyId, date) = getEventContext(message)
-        val summary = getDiaperSummary(babyId, date)
 
         when (message.operationType) {
             OperationType.CREATE -> {
                 val diaperEvent = eventTransformer.toDiaperEvent(message)
-
-                val diaperType = diaperEvent.diaperType
+                val summary = getDiaperSummary(babyId, date)
 
                 diaperEventRepository.save(diaperEvent)
 
                 summary.totalDiaperChanges++
 
-                when (diaperType) {
-                    DiaperType.WET -> summary.totalWetDiapers++
-                    DiaperType.SOLID -> summary.totalSolidDiapers++
-                    DiaperType.MIXED -> summary.totalMixedDiapers++
-                }
+                incrementDiaperType(summary, diaperEvent.diaperType)
 
                 dailyDiaperSummaryRepository.save(summary)
 
@@ -213,23 +274,46 @@ class AnalyticsConsumerService(
 
                 val previousDiaperType = existingEvent.diaperType
 
-                when (previousDiaperType) {
-                    DiaperType.WET -> summary.totalWetDiapers--
-                    DiaperType.SOLID -> summary.totalSolidDiapers--
-                    DiaperType.MIXED -> summary.totalMixedDiapers--
-                }
+                val oldDate = existingEvent.createdOn
+                    .atZone(ZoneOffset.UTC)
+                    .toLocalDate()
 
-                when (newDiaperType) {
-                    DiaperType.WET -> summary.totalWetDiapers++
-                    DiaperType.SOLID -> summary.totalSolidDiapers++
-                    DiaperType.MIXED -> summary.totalMixedDiapers++
+                val newDate = message.eventTime
+                    .atZone(ZoneOffset.UTC)
+                    .toLocalDate()
+
+                if (oldDate == newDate) {
+                    val summary = getDiaperSummary(babyId, newDate)
+
+                    decrementDiaperType(summary,previousDiaperType)
+
+                    incrementDiaperType(summary,newDiaperType)
+
+                    dailyDiaperSummaryRepository.save(summary)
+                } else {
+                    val oldSummary = dailyDiaperSummaryRepository
+                        .findByBabyIdAndDate(babyId, oldDate)
+                        ?: error("Missing diaper summary for $babyId and $oldDate")
+
+                    decrementDiaperType(oldSummary,previousDiaperType)
+
+                    oldSummary.totalDiaperChanges--
+
+                    dailyDiaperSummaryRepository.save(oldSummary)
+
+                    val newSummary = getDiaperSummary(babyId, newDate)
+
+                    incrementDiaperType(newSummary,newDiaperType)
+
+                    newSummary.totalDiaperChanges++
+
+                    dailyDiaperSummaryRepository.save(newSummary)
                 }
 
                 existingEvent.diaperType = newDiaperType
+                existingEvent.createdOn = message.eventTime
 
                 diaperEventRepository.save(existingEvent)
-
-                dailyDiaperSummaryRepository.save(summary)
 
                 logSummaryUpdate(EventType.DIAPER, babyId)
             }
@@ -239,12 +323,16 @@ class AnalyticsConsumerService(
 
                 val existingDiaperType = existingEvent.diaperType
 
+                val eventDate = existingEvent.createdOn
+                    .atZone(ZoneOffset.UTC)
+                    .toLocalDate()
+
+                val summary = dailyDiaperSummaryRepository
+                    .findByBabyIdAndDate(babyId, eventDate)
+                    ?: error("Missing diaper summary for $babyId and $eventDate")
+
                 summary.totalDiaperChanges--
-                when (existingDiaperType) {
-                    DiaperType.WET -> summary.totalWetDiapers--
-                    DiaperType.SOLID -> summary.totalSolidDiapers--
-                    DiaperType.MIXED -> summary.totalMixedDiapers--
-                }
+                decrementDiaperType(summary,existingDiaperType)
 
                 dailyDiaperSummaryRepository.save(summary)
 
@@ -260,11 +348,11 @@ class AnalyticsConsumerService(
     @Transactional
     fun processSleepEvent(message: EventMessage) {
         val (babyId, date) = getEventContext(message)
-        val summary = getSleepSummary(babyId, date)
 
         when (message.operationType) {
             OperationType.CREATE -> {
                 val sleepEvent = eventTransformer.toSleepEvent(message)
+                val summary = getSleepSummary(babyId, date)
 
                 sleepEventRepository.save(sleepEvent)
 
@@ -278,22 +366,51 @@ class AnalyticsConsumerService(
 
             OperationType.UPDATE -> {
                 val payload = eventTransformer.toSleepPayload(message)
-
-                val newSleepDurationMinutes = payload.sleepDurationMin
-
                 val existingEvent = getSleepEventOrThrow(message)
 
                 val previousSleepDurationMinutes = existingEvent.sleepDurationMinutes
+                val newSleepDurationMinutes = payload.sleepDurationMin
 
                 val delta = (newSleepDurationMinutes - previousSleepDurationMinutes)
 
+                val oldDate = existingEvent.createdOn
+                    .atZone(ZoneOffset.UTC)
+                    .toLocalDate()
+
+                val newDate = message.eventTime
+                    .atZone(ZoneOffset.UTC)
+                    .toLocalDate()
+
+                if (oldDate == newDate) {
+                    // Same day: only adjust the sleep minutes
+                    val dailySummary = dailySleepSummaryRepository
+                        .findByBabyIdAndDate(babyId, oldDate)
+                        ?: error("Missing sleep summary for $babyId and $oldDate")
+
+                    dailySummary.totalSleepMinutes += delta
+
+                    dailySleepSummaryRepository.save(dailySummary)
+                } else {
+                    val oldSummary = dailySleepSummaryRepository
+                        .findByBabyIdAndDate(babyId, oldDate)
+                        ?: error("Missing sleep summary for $babyId and $oldDate")
+
+                    oldSummary.totalSleepSessions--
+                    oldSummary.totalSleepMinutes -= previousSleepDurationMinutes
+
+                    dailySleepSummaryRepository.save(oldSummary)
+
+                    // Add to the corrected date's summary
+                    val newSummary = getSleepSummary(babyId, newDate)
+                    newSummary.totalSleepSessions++
+                    newSummary.totalSleepMinutes += newSleepDurationMinutes
+
+                    dailySleepSummaryRepository.save(newSummary)
+                }
                 existingEvent.sleepDurationMinutes = newSleepDurationMinutes
+                existingEvent.createdOn = message.eventTime
 
                 sleepEventRepository.save(existingEvent)
-
-                summary.totalSleepMinutes += delta
-
-                dailySleepSummaryRepository.save(summary)
 
                 logSummaryUpdate(EventType.SLEEP, babyId)
             }
@@ -302,12 +419,20 @@ class AnalyticsConsumerService(
 
                 val existingEvent = getSleepEventOrThrow(message)
 
-                summary.totalSleepSessions--
-                summary.totalSleepMinutes -= existingEvent.sleepDurationMinutes
+                val eventDate = existingEvent.createdOn
+                    .atZone(ZoneOffset.UTC)
+                    .toLocalDate()
 
-                dailySleepSummaryRepository.save(summary)
+                val dailySummary = dailySleepSummaryRepository
+                    .findByBabyIdAndDate(babyId, eventDate)
+                    ?: error("Missing sleep summary for $babyId and $eventDate")
 
-                logDeleteMessage(EventType.DIAPER, message)
+                dailySummary.totalSleepSessions--
+                dailySummary.totalSleepMinutes -= existingEvent.sleepDurationMinutes
+
+                dailySleepSummaryRepository.save(dailySummary)
+
+                logDeleteMessage(EventType.SLEEP, message)
 
                 sleepEventRepository.delete(existingEvent)
 
