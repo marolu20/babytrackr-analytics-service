@@ -11,4 +11,8 @@ interface DiaperEventRepository: CrudRepository<DiaperEvent, Long> {
     fun findTop10ByBabyIdOrderByCreatedOnDesc(
         babyId: Long
     ): List<DiaperEvent>
+
+    fun findFirstByBabyIdOrderByCreatedOnDesc(
+        babyId: Long
+    ): DiaperEvent?
 }

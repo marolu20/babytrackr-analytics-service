@@ -11,7 +11,12 @@ class DashboardReportResponse(
     val feed: FeedData,
     val sleep: SleepData,
     val diaper: DiaperData,
-    val recentActivity: List<RecentActivitySummary>
+    val recentActivity: List<RecentActivitySummary>,
+    val lastFeedingData: LastFeedingData? = null,
+    val lastSleepData: SleepSessionData? = null,
+    val lastDiaperData: LastDiaperData? = null,
+    val longestSleep: SleepSessionData? = null,
+    val allTimeSleepRecord: SleepSessionData? = null,
 )
 
 data class RecentActivitySummary(
