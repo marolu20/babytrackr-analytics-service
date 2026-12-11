@@ -17,6 +17,9 @@ import com.babytrackr.analytics.controller.model.response.DashboardReportRespons
 import com.babytrackr.analytics.controller.model.response.DiaperReportResponse
 import com.babytrackr.analytics.controller.model.response.FeedBreakdown
 import com.babytrackr.analytics.controller.model.response.FeedReportResponse
+import com.babytrackr.analytics.controller.model.response.LastFeedingData
+import com.babytrackr.analytics.controller.model.response.SleepSessionData
+import com.babytrackr.analytics.controller.model.response.LastDiaperData
 import com.babytrackr.analytics.controller.model.response.RecentActivitySummary
 import com.babytrackr.analytics.controller.model.response.SleepBreakdown
 import com.babytrackr.analytics.controller.model.response.SleepReportResponse
@@ -39,6 +42,7 @@ import com.babytrackr.analytics.infrastructure.repositories.DailySleepSummary
 import com.babytrackr.analytics.infrastructure.repositories.DailySleepSummaryRepository
 import com.babytrackr.analytics.infrastructure.repositories.DiaperEventRepository
 import com.babytrackr.analytics.infrastructure.repositories.FeedEventRepository
+import com.babytrackr.analytics.infrastructure.repositories.SleepEvent
 import com.babytrackr.analytics.infrastructure.repositories.SleepEventRepository
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -47,6 +51,7 @@ import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.time.temporal.TemporalAdjusters
 
 @Service
@@ -58,7 +63,10 @@ class ReportingService(
     private val feedEventRepository: FeedEventRepository,
     private val diaperEventRepository: DiaperEventRepository,
     private val sleepEventRepository: SleepEventRepository,
-    private val mapper: ResponseMapper
+    private val mapper: ResponseMapper,
+//    private val lastFeedingData: LastFeedingData,
+//    private val lastSleepData: LastSleepData,
+//    private val lastDiaperData: LastDiaperData
 ) {
 
     private companion object {
@@ -576,6 +584,75 @@ class ReportingService(
         return sortedActivity
     }
 
+    private fun getLastDiaperData(babyId: Long): LastDiaperData? {
+        return diaperEventRepository.findFirstByBabyIdOrderByCreatedOnDesc(babyId)
+            ?.let { event ->
+                LastDiaperData(
+                    diaperType = event.diaperType,
+                    timestamp = event.createdOn
+                )
+            }
+    }
+
+    private fun getLastFeedingData(babyId: Long): LastFeedingData? {
+        return feedEventRepository.findFirstByBabyIdOrderByCreatedOnDesc(babyId)
+            ?.let { event ->
+                LastFeedingData(
+                    feedingAmountOz = event.feedingAmountOz,
+                    timestamp = event.createdOn
+                )
+            }
+    }
+
+    private fun toSleepSessionData(event: SleepEvent): SleepSessionData {
+        return SleepSessionData(
+            sleepDurationMinutes = event.sleepDurationMinutes,
+            startTime = event.createdOn,
+            endTime = event.createdOn.plus(
+                event.sleepDurationMinutes.toLong(),
+                ChronoUnit.MINUTES
+            )
+        )
+    }
+
+    private fun getLastSleep(babyId: Long): SleepSessionData? {
+        return sleepEventRepository
+            .findFirstByBabyIdOrderByCreatedOnDesc(babyId)
+            ?.let { event ->
+                toSleepSessionData(event)
+            }
+    }
+
+    private fun getAllTimeSleepRecord(babyId: Long): SleepSessionData? {
+        return sleepEventRepository
+            .findFirstByBabyIdOrderBySleepDurationMinutesDescCreatedOnDesc(babyId)
+            ?.let { event ->
+            toSleepSessionData(event)
+        }
+    }
+
+    private fun getLongestSleep(
+        babyId: Long
+    ): SleepSessionData? {
+        val today = LocalDate.now(ZoneOffset.UTC)
+
+        val start = today.minusDays(7)
+            .atStartOfDay()
+            .toInstant(ZoneOffset.UTC)
+
+        val end = today
+            .atStartOfDay()
+            .toInstant(ZoneOffset.UTC)
+
+        return sleepEventRepository.findFirstByBabyIdAndCreatedOnGreaterThanEqualAndCreatedOnLessThanOrderBySleepDurationMinutesDescCreatedOnDesc(
+            babyId,
+            start,
+            end
+        )?.let { event ->
+            toSleepSessionData(event)
+        }
+    }
+
     fun getDashboard(babyId: Long): DashboardReportResponse {
 
         val today = LocalDate.now(ZoneOffset.UTC)
@@ -585,6 +662,13 @@ class ReportingService(
         val diaperSummary = dailyDiaperSummaryRepository.findByBabyIdAndDate(babyId, today)
 
         val recentActivity = getRecentActivity(babyId)
+
+        val lastFeeding = getLastFeedingData(babyId)
+        val lastSleep = getLastSleep(babyId)
+        val lastDiaper = getLastDiaperData(babyId)
+
+        val longestSleep = getLongestSleep(babyId)
+        val allTimeSleepRecord = getAllTimeSleepRecord(babyId)
 
         val response = DashboardReportResponse(
             date = today,
@@ -619,7 +703,12 @@ class ReportingService(
                 totalSolidDiapers = 0,
                 totalMixedDiapers = 0
             ),
-            recentActivity
+            recentActivity,
+            lastFeedingData = lastFeeding,
+            lastSleepData = lastSleep,
+            lastDiaper,
+            longestSleep = longestSleep,
+            allTimeSleepRecord = allTimeSleepRecord,
         )
         logger.info("Dashboard report generated")
         return response
