@@ -13,4 +13,8 @@ interface FeedEventRepository: CrudRepository<FeedEvent, Long> {
     fun findTop10ByBabyIdOrderByCreatedOnDesc(
         babyId: Long
     ): List<FeedEvent>
+
+    fun findFirstByBabyIdOrderByCreatedOnDesc(
+        babyId: Long
+    ): FeedEvent?
 }
